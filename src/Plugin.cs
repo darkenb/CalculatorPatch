@@ -9,18 +9,19 @@ using BepInEx.Logging;
 using crecheng.DSPModSave;
 using DSPCalculator.Compatibility;
 using DSPCalculator.Logic;
+using DSPCalculator.Logic.LP;
 using DSPCalculator.UI;
 using HarmonyLib;
 
-[assembly: AssemblyVersion("1.0.2.0")]
-[assembly: AssemblyFileVersion("1.0.2.0")]
-[assembly: AssemblyInformationalVersion("1.0.2")]
+[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyFileVersion("1.0.3.0")]
+[assembly: AssemblyInformationalVersion("1.0.3")]
 
 namespace CalculatorPatch
 {
-    // Fixes for DSPCalculator 0.5.25, applied to the original mod at runtime with Harmony. The calculator's own DLL is
+    // Fixes for DSPCalculator 1.0.0, applied to the original mod at runtime with Harmony. The calculator's own DLL is
     // not changed. A build of the calculator that already carries these fixes is left alone.
-    [BepInPlugin(Guid, "BUG_CalculatorPatch", "1.0.2")]
+    [BepInPlugin(Guid, "BUG_CalculatorPatch", "1.0.3")]
     [BepInDependency(Calculator)]
     [BepInDependency("crecheng.DSPModSave")]
     [BepInDependency(OreEnrichment, BepInDependency.DependencyFlags.SoftDependency)]
@@ -44,6 +45,8 @@ namespace CalculatorPatch
             var harmony = new Harmony(Guid);
             try
             {
+                Patches.EnrichmentOverride = Chainloader.PluginInfos.ContainsKey(OreEnrichment);
+                Patches.ReclamationOverride = Chainloader.PluginInfos.ContainsKey(Reclamation);
                 harmony.PatchAll(typeof(Patches));
                 Active = true;
                 Log.LogInfo("DSPCalculator " + version + " patched");
@@ -52,7 +55,7 @@ namespace CalculatorPatch
             {
                 // All or nothing: half of the fixes would leave the calculator inconsistent.
                 harmony.UnpatchSelf();
-                Log.LogError("DSPCalculator " + version + " is not the version these fixes were written for (0.5.25); it is left as it is. " + e);
+                Log.LogError("DSPCalculator " + version + " is not the version these fixes were written for (1.0.0); it is left as it is. " + e);
             }
         }
 
@@ -143,8 +146,14 @@ namespace CalculatorPatch
         // are drops: by default they stay raw, and the converter is the alternative the player picks with X.
         public const int ReclamationType = 97;
 
-        internal static bool Enrichment => Chainloader.PluginInfos.ContainsKey(Plugin.OreEnrichment);
-        internal static bool ReclamationLoaded => Chainloader.PluginInfos.ContainsKey(Plugin.Reclamation);
+        public static bool? EnrichmentOverride, ReclamationOverride;
+        internal static bool Enrichment => EnrichmentOverride ?? SafeLoaded(Plugin.OreEnrichment);
+        internal static bool ReclamationLoaded => ReclamationOverride ?? SafeLoaded(Plugin.Reclamation);
+        static bool SafeLoaded(string guid)
+        {
+            try { return Chainloader.PluginInfos != null && Chainloader.PluginInfos.ContainsKey(guid); }
+            catch { return false; }
+        }
         public static bool IsAlternative(NormalizedRecipe r) => Enrichment && IsEnrichmentRecipe(r.ID) || ReclamationLoaded && r.type == ReclamationType;
 
         // On a finished CalcDB: drops OreEnrichment's recipes it hid (no grid cell, no tech unlocks them: their product
@@ -228,9 +237,47 @@ namespace CalculatorPatch
             return false;
         }
 
-        // After the tree solve, before proliferators: recipe run counts chosen again so surplus is used inside the line.
+        // After the directed-graph tree solve, before proliferators: recipe run counts chosen again so surplus is used inside the line.
+        // Skipped when DSPCalculator 1.0.0's own linear solver ran (it already balanced recipes and proliferators together).
         [HarmonyPrefix, HarmonyPatch(typeof(SolutionTree), nameof(SolutionTree.CalcProliferator))]
-        static void Rebalance(SolutionTree __instance) => Balance.Optimize(__instance);
+        static void Rebalance(SolutionTree __instance)
+        {
+            if (!__instance.userPreference.useLinearSolver) Balance.Optimize(__instance);
+        }
+
+        // ---- Linear solver (1.0.0): exclude unpicked BUG_OreEnrichment/BUG_Reclamation alternatives and context-dependent
+        //      recipes, and apply the same GenesisBook additive bonus and TCFV Inferior output maths as RecipeInfo ----
+
+        [HarmonyTranspiler, HarmonyPatch(typeof(LPProductionCalculator), nameof(LPProductionCalculator.BuildModel))]
+        static IEnumerable<CodeInstruction> LpCandidateRecipes(IEnumerable<CodeInstruction> instructions)
+        {
+            var recipesField = AccessTools.Field(typeof(ItemData), nameof(ItemData.recipes));
+            var prefField = AccessTools.Field(typeof(LPProductionCalculator), nameof(LPProductionCalculator.pref));
+            var filter = AccessTools.Method(typeof(CalcFixes), nameof(CalcFixes.LpRecipes), new[] { typeof(ItemData), typeof(UserPreference) });
+            int found = 0;
+            foreach (var code in instructions)
+            {
+                if (code.opcode == OpCodes.Ldfld && Equals(code.operand, recipesField))
+                {
+                    found++;
+                    yield return new CodeInstruction(OpCodes.Ldarg_0).WithLabels(code.labels);
+                    yield return new CodeInstruction(OpCodes.Ldfld, prefField);
+                    yield return new CodeInstruction(OpCodes.Call, filter);
+                    continue;
+                }
+                yield return code;
+            }
+            if (found != 1) throw new InvalidOperationException("LP BuildModel recipe list read: " + found + " instead of 1");
+        }
+
+        [HarmonyPostfix, HarmonyPatch(typeof(LPProductionCalculator), nameof(LPProductionCalculator.GetEffectiveRates))]
+        static void LpOutputRates(NormalizedRecipe recipe, ref Dictionary<int, double> outputRates, UserPreference ___pref, Dictionary<int, RecipeInfo> ___recipeInfoCache)
+        {
+            RecipeInfo probe = null;
+            if (___recipeInfoCache != null) ___recipeInfoCache.TryGetValue(recipe.ID, out probe);
+            if (probe == null) probe = new RecipeInfo(recipe, ___pref) { count = 1.0 };
+            CalcFixes.FixLpOutputRates(probe, recipe, outputRates);
+        }
 
         [HarmonyPostfix, HarmonyPatch(typeof(SolutionTree), nameof(SolutionTree.CalcProliferatorInProductLine))]
         static void ProliferatorLine(bool __result) => proliferatorLineFailed |= !__result;
@@ -311,35 +358,18 @@ namespace CalculatorPatch
         [HarmonyPostfix, HarmonyPatch(typeof(SolutionTree), nameof(SolutionTree.Pop))]
         static void CloseLoop(SolutionTree __instance, ref ItemNode __result) => __result = Loops.ClosePopped(__instance, __result);
 
-        [HarmonyPrefix, HarmonyPatch(typeof(UICalcWindow), nameof(UICalcWindow.RefreshProductContent))]
-        static void ShowRowsOnce() => Loops.ResetShown();
-
-        [HarmonyTranspiler, HarmonyPatch(typeof(UICalcWindow), nameof(UICalcWindow.RefreshProductContent))]
-        static IEnumerable<CodeInstruction> ChildrenOnce(IEnumerable<CodeInstruction> instructions)
-        {
-            var children = AccessTools.Field(typeof(ItemNode), nameof(ItemNode.children));
-            int found = 0;
-            foreach (var code in instructions)
-            {
-                if (code.opcode == OpCodes.Ldfld && Equals(code.operand, children))
-                {
-                    found++;
-                    yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Loops), nameof(Loops.ChildrenOnce))).WithLabels(code.labels);
-                    continue;
-                }
-                yield return code;
-            }
-            if (found != 4) throw new InvalidOperationException("product list walks: " + found + " children reads instead of 4");
-        }
-
+        // DSPCalculator 1.0.0 already skips already-visited nodes in RefreshProductContent (no ChildrenOnce needed);
+        // keep ListedNeed so raw or by-product-only items covered inside the line are not listed as demands.
         [HarmonyTranspiler, HarmonyPatch(typeof(UICalcWindow), nameof(UICalcWindow.RefreshProductContent))]
         static IEnumerable<CodeInstruction> ListedNeed(IEnumerable<CodeInstruction> instructions)
         {
             var codes = new List<CodeInstruction>(instructions);
             var need = AccessTools.Field(typeof(ItemNode), nameof(ItemNode.needSpeed));
             int found = 0;
-            for (int i = 2; i + 2 < codes.Count; i++)  // only the two list filters, which follow a ContainsKey branch
-                if ((codes[i - 2].opcode == OpCodes.Brtrue_S || codes[i - 2].opcode == OpCodes.Brtrue) && codes[i].opcode == OpCodes.Ldfld && Equals(codes[i].operand, need) && codes[i + 1].opcode == OpCodes.Ldc_R8 && codes[i + 2].opcode == OpCodes.Cgt)
+            for (int i = 0; i + 2 < codes.Count; i++)  // the two list filters (needSpeed > 0.001f), skipping the proliferator root check (needSpeed > 0.0)
+                if (codes[i].opcode == OpCodes.Ldfld && Equals(codes[i].operand, need)
+                    && codes[i + 1].opcode == OpCodes.Ldc_R8 && codes[i + 1].operand is double limit && limit > 0.0
+                    && codes[i + 2].opcode == OpCodes.Cgt)
                 {
                     codes[i] = new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(CalcFixes), nameof(CalcFixes.ListedNeed))).WithLabels(codes[i].labels);
                     found++;

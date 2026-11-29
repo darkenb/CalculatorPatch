@@ -137,7 +137,14 @@ public static class RecipeUpdates
 	public static bool ValidateSelection(SolutionTree tree)
 	{
 		CalcFixes.SyncRecipeTimes();
-		CalcFixes.BreakForcedLoops(tree);
+		if (tree.userPreference.useLinearSolver)
+		{
+			CalcFixes.ClearAutoRaw(tree.userPreference);
+		}
+		else
+		{
+			CalcFixes.BreakForcedLoops(tree);
+		}
 		foreach (ItemConfig value3 in tree.userPreference.itemConfigs.Values)
 		{
 			if (!value3.consideredAsOre && value3.forceNotOre && value3.recipeID > 0 && CalcDB.recipeDict.TryGetValue(value3.recipeID, out var value) && ContextDependent(value.oriProto))

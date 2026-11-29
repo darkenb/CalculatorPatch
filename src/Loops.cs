@@ -152,28 +152,4 @@ public static class Loops
 		}
 		return sum;
 	}
-
-	// The product list walks rows through their children; with a closed loop that walk would never end, so each row's
-	// children are handed out once per refresh (the list shows every row once anyway).
-	private static readonly HashSet<ItemNode> shown = new HashSet<ItemNode>();
-	private static readonly List<ItemNode> none = new List<ItemNode>();
-	private static ItemNode shownLast;
-	private static List<ItemNode> shownList;
-
-	public static void ResetShown()
-	{
-		shown.Clear();
-		shownLast = null;
-		shownList = null;
-	}
-
-	public static List<ItemNode> ChildrenOnce(ItemNode n)
-	{
-		if (n != shownLast)
-		{
-			shownLast = n;
-			shownList = shown.Add(n) ? n.children : none;
-		}
-		return shownList;
-	}
 }

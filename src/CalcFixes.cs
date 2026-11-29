@@ -19,10 +19,6 @@ public static class CalcFixes
 		{
 			return;
 		}
-		if (w.txtRoundUp.text.Contains("facilitiy"))
-		{
-			w.txtRoundUp.text = w.txtRoundUp.text.Replace("facilitiy", "facility");
-		}
 		Transform group = w.txtRoundUp.transform.parent.parent;
 		RectTransform panel = group.parent != null ? group.parent.parent as RectTransform : null;
 		float panelRight = (panel != null) ? group.InverseTransformPoint(panel.TransformPoint(new Vector3(panel.rect.xMax, 0f, 0f))).x : 250f;
@@ -322,6 +318,21 @@ public static class CalcFixes
 		}
 	}
 
+	public static void ClearAutoRaw(UserPreference userPreference)
+	{
+		if (autoRaw == null || userPreference == null)
+		{
+			return;
+		}
+		foreach (ItemConfig value in userPreference.itemConfigs.Values)
+		{
+			if (autoRaw.Remove(value))
+			{
+				value.consideredAsOre = false;
+			}
+		}
+	}
+
 	public static void BreakForcedLoops(SolutionTree tree)
 	{
 		UserPreference userPreference = tree.userPreference;
@@ -329,13 +340,7 @@ public static class CalcFixes
 		{
 			autoRaw = new HashSet<ItemConfig>();
 		}
-		foreach (ItemConfig value4 in userPreference.itemConfigs.Values)
-		{
-			if (autoRaw.Remove(value4))
-			{
-				value4.consideredAsOre = false;
-			}
-		}
+		ClearAutoRaw(userPreference);
 		foreach (ItemConfig item in new List<ItemConfig>(userPreference.itemConfigs.Values))
 		{
 			if (item.recipeID <= 0 || IsRaw(userPreference, item.ID) || !CalcDB.recipeDict.TryGetValue(item.recipeID, out var value))
@@ -790,5 +795,86 @@ public static class CalcFixes
 		RecipeProto oriProto = r.recipeNorm.oriProto;
 		int itemId = oriProto.Results[index];
 		return (Inferior(r, itemId, oriProto.Results[0]) ? ((double)(oriProto.ResultCounts[0] + 1) / (double)oriProto.ResultCounts[0]) : 1.0) * changedCount * (double)oriProto.ResultCounts[index] / r.recipeNorm.time * Multiplier(r, BaseMultiplier(r, itemId));
+	}
+
+	// DSPCalculator 1.0.0's LPProductionCalculator.GetEffectiveRates multiplies bonusFactor into (1 + dirac + inc)
+	// instead of adding it (GenesisBook Negentropy Smelter) and inverts the TCFV Inferior factor. Keep LP output
+	// rates identical to RecipeInfo and the real game.
+	public static void FixLpOutputRates(RecipeInfo probe, NormalizedRecipe recipe, Dictionary<int, double> outputRates)
+	{
+		if (probe == null || recipe == null || outputRates == null)
+		{
+			return;
+		}
+		double time = (recipe.time < 0.001) ? 0.001 : recipe.time;
+		outputRates.Clear();
+		for (int i = 0; i < recipe.products.Length; i++)
+		{
+			if (recipe.productCounts[i] <= 0)
+			{
+				continue;
+			}
+			int itemId = recipe.products[i];
+			double inf = Inferior(probe, itemId, recipe.products[0]) ? ((double)(recipe.productCounts[0] + 1) / (double)recipe.productCounts[0]) : 1.0;
+			double rate = inf * (double)recipe.productCounts[i] / time * Multiplier(probe, BaseMultiplier(probe, itemId));
+			outputRates[itemId] = outputRates.TryGetValue(itemId, out double existing) ? (existing + rate) : rate;
+		}
+	}
+
+	// Candidate recipes for DSPCalculator 1.0.0's LPProductionCalculator.BuildModel:
+	// - Never include context-dependent recipes (e.g. GenesisBook 429 Material Recovery, 0 inputs).
+	// - When the user did not pick a specific recipe for an item that has normal recipes, leave out BUG_OreEnrichment
+	//   and BUG_Reclamation alternatives so LP does not quietly route through enriched/catalysed/trash-converter paths
+	//   until the player picks one. Items that only have alternative recipes (gold/silver dusts, anode slime, or Dark Fog
+	//   items after clicking X) keep them.
+	public static List<NormalizedRecipe> LpRecipes(ItemData item, UserPreference pref)
+	{
+		return LpRecipes(item, pref, CalculatorPatch.Patches.Enrichment, CalculatorPatch.Patches.ReclamationLoaded);
+	}
+
+	public static List<NormalizedRecipe> LpRecipes(ItemData item, UserPreference pref, bool enrichment, bool reclamation)
+	{
+		if (item == null || item.recipes == null || item.recipes.Count == 0)
+		{
+			return item?.recipes;
+		}
+		int picked = (pref != null && pref.itemConfigs != null && pref.itemConfigs.TryGetValue(item.ID, out var cfg) && cfg.recipeID > 0) ? cfg.recipeID : -1;
+		bool hasNormal = false;
+		bool hasContext = false;
+		bool hasAlt = false;
+		foreach (NormalizedRecipe r in item.recipes)
+		{
+			if (r.oriProto != null && RecipeUpdates.ContextDependent(r.oriProto))
+			{
+				hasContext = true;
+			}
+			else if ((enrichment && CalculatorPatch.Patches.IsEnrichmentRecipe(r.ID)) || (reclamation && r.type == CalculatorPatch.Patches.ReclamationType))
+			{
+				hasAlt = true;
+			}
+			else
+			{
+				hasNormal = true;
+			}
+		}
+		bool dropAlt = picked <= 0 && hasNormal && hasAlt;
+		if (!hasContext && !dropAlt)
+		{
+			return item.recipes;
+		}
+		List<NormalizedRecipe> filtered = new List<NormalizedRecipe>(item.recipes.Count);
+		foreach (NormalizedRecipe r in item.recipes)
+		{
+			if (r.oriProto != null && RecipeUpdates.ContextDependent(r.oriProto))
+			{
+				continue;
+			}
+			if (dropAlt && ((enrichment && CalculatorPatch.Patches.IsEnrichmentRecipe(r.ID)) || (reclamation && r.type == CalculatorPatch.Patches.ReclamationType)))
+			{
+				continue;
+			}
+			filtered.Add(r);
+		}
+		return filtered;
 	}
 }

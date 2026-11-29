@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.3
+
+- Updated for DSPCalculator 1.0.0.
+- Removed the product-list cycle-walk guard (`ChildrenOnce` / `ShowRowsOnce`) and the `"facilitiy"` typo workaround: DSPCalculator 1.0.0 fixes both itself.
+- Adapted the product-list demand check (`ListedNeed`) to DSPCalculator 1.0.0's updated `RefreshProductContent` loop.
+- Linear Programming solver (new in 1.0.0):
+  - Fixed GenesisBook Negentropy Smelter output maths (additive with proliferator bonus, not multiplicative) and the inverted TCFV Inferior output ratio in `LPProductionCalculator.GetEffectiveRates` so LP agrees with `RecipeInfo` and the game.
+  - Filtered `LPProductionCalculator.BuildModel` so context-dependent recipes (GenesisBook Material Recovery) are never included and unpicked `BUG_OreEnrichment` / `BUG_Reclamation` alternative recipes are left out whenever an item has normal recipes (picked alternatives and alternative-only intermediates stay included).
+  - Directed-graph loop cutting (`BreakForcedLoops`) and post-solve surplus rebalancing (`Balance.Optimize`) now run only for the Directed Graph solver (and LP's directed-graph fallback), stepping aside when 1.0.0's Linear Programming solver solves the line.
+
 ## 1.0.2
 
 - "Item sources" in the right-hand panel: a recipe whose picture does not load shows its product instead of an empty card, and the card for raw supply shows the item with a small vein mark instead of the bare vein icon.

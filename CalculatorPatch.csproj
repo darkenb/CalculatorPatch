@@ -19,7 +19,7 @@
     <Reference Include="$(ManagedPath)\UnityEngine*.dll" Private="false" />
     <Reference Include="$(BepInExCorePath)\BepInEx.dll" Private="false" />
     <Reference Include="$(BepInExCorePath)\0Harmony.dll" Private="false" />
-    <!-- DSPCalculator 0.5.25 from Thunderstore (jinxOAO-DSPCalculator) -->
+    <!-- DSPCalculator 1.0.0 from Thunderstore (jinxOAO-DSPCalculator) -->
     <Reference Include="$(PluginsPath)\jinxOAO-DSPCalculator\DSPCalculator.dll" Private="false" Publicize="true" />
     <Reference Include="$(PluginsPath)\CommonAPI-DSPModSave\DSPModSave.dll" Private="false" />
     <Reference Include="$(PluginsPath)\CommonAPI-CommonAPI\CommonAPI.dll" Private="false" />
