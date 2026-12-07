@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using DSPCalculator;
 using DSPCalculator.Compatibility;
@@ -144,10 +146,22 @@ public static class CalcFixes
 				}
 			}
 		}
-		List<ItemConfig> list2 = ((autoRaw == null) ? new List<ItemConfig>() : new List<ItemConfig>(autoRaw));
-		foreach (ItemConfig item in list2)
+		List<ItemConfig> list2 = new List<ItemConfig>();
+		if (autoRaw != null && autoRaw.Count > 0)
 		{
-			item.consideredAsOre = false;
+			foreach (UICalcWindow w2 in list)
+			{
+				var cfgs = w2.solution?.userPreference?.itemConfigs;
+				if (cfgs == null) continue;
+				foreach (ItemConfig cfg in cfgs.Values)
+				{
+					if (cfg.consideredAsOre && autoRaw.Contains(cfg))
+					{
+						cfg.consideredAsOre = false;
+						list2.Add(cfg);
+					}
+				}
+			}
 		}
 		try
 		{
@@ -195,9 +209,39 @@ public static class CalcFixes
 		}
 	}
 
-	public static void ClearPendingWindows()
+	public static void ClearPendingWindows(bool closeExisting = false)
 	{
-		pendingData = null;
+		if (closeExisting)
+		{
+			pendingData = new List<string>();
+			pendingX = new List<float>();
+			pendingY = new List<float>();
+			pendingLarge = new List<bool>();
+			pendingClosed = 0;
+		}
+		else
+		{
+			pendingData = null;
+		}
+		ClearAutoRawAll();
+	}
+
+	public static void ClearAutoRawAll()
+	{
+		autoRaw?.Clear();
+	}
+
+	public static Vector2 ClampWindowPos(float x, float y, float resX, float resY)
+	{
+		if (float.IsNaN(x) || float.IsInfinity(x)) x = 0f;
+		if (float.IsNaN(y) || float.IsInfinity(y)) y = 0f;
+		if (resX > 200f && resY > 200f)
+		{
+			float halfX = resX * 0.5f, halfY = resY * 0.5f;
+			x = Mathf.Clamp(x, -halfX, halfX - 160f);
+			y = Mathf.Clamp(y, -halfY + 80f, halfY);
+		}
+		return new Vector2(x, y);
 	}
 
 	public static void ApplyPendingWindows()
@@ -208,13 +252,14 @@ public static class CalcFixes
 		}
 		List<string> list = pendingData;
 		pendingData = null;
+		ClearAutoRawAll();
 		for (int num = WindowsManager.windows.Count - 1; num >= 0; num--)
 		{
 			WindowsManager.windows[num].CloseWindow();
 		}
 		foreach (UICalcWindow closedWindow in WindowsManager.closedWindows)
 		{
-			Object.Destroy(closedWindow.windowObj);
+			UnityEngine.Object.Destroy(closedWindow.windowObj);
 		}
 		WindowsManager.closedWindows.Clear();
 		for (int i = 0; i < list.Count; i++)
@@ -225,7 +270,8 @@ public static class CalcFixes
 				Utils.logger.LogWarning("Saved calculator window " + i + " could not be restored.");
 			}
 			Vector3 localPosition = uICalcWindow.windowObj.transform.localPosition;
-			uICalcWindow.windowObj.transform.localPosition = new Vector3(pendingX[i], pendingY[i], localPosition.z);
+			Vector2 clamped = ClampWindowPos(pendingX[i], pendingY[i], WindowsManager.UIResolutionX, WindowsManager.UIResolutionY);
+			uICalcWindow.windowObj.transform.localPosition = new Vector3(clamped.x, clamped.y, localPosition.z);
 			uICalcWindow.isLargeWindow = pendingLarge[i];
 			if (i < pendingClosed)
 			{
@@ -252,48 +298,70 @@ public static class CalcFixes
 		return flag;
 	}
 
-	private static bool MustNeed(UserPreference pref, int itemId, int target, HashSet<int> path, HashSet<int> no)
+	private const int MustNeedBudget = 8192;
+
+	private static bool MustNeed(UserPreference pref, int itemId, int target, HashSet<int> path, HashSet<int> no, ref int budget, out bool hitCycle)
 	{
+		hitCycle = false;
 		if (itemId == target)
 		{
 			return true;
 		}
-		if (no.Contains(itemId) || IsRaw(pref, itemId) || !path.Add(itemId))
+		if (no.Contains(itemId) || IsRaw(pref, itemId))
 		{
 			return false;
 		}
+		if (budget <= 0)
+		{
+			hitCycle = true;
+			return false;
+		}
+		budget--;
+		if (!path.Add(itemId))
+		{
+			hitCycle = true;
+			return false;
+		}
 		bool flag;
+		bool childCycle = false;
 		if (pref.itemConfigs.TryGetValue(itemId, out var value) && value.recipeID > 0 && CalcDB.recipeDict.TryGetValue(value.recipeID, out var value2))
 		{
-			flag = RecipeNeeds(pref, value2, target, path, no);
+			flag = RecipeNeeds(pref, value2, target, path, no, ref budget, out childCycle);
 		}
 		else
 		{
 			flag = true;
 			foreach (NormalizedRecipe recipe in CalcDB.itemDict[itemId].recipes)
 			{
-				if (!RecipeNeeds(pref, recipe, target, path, no))
+				if (!RecipeNeeds(pref, recipe, target, path, no, ref budget, out bool rc))
 				{
 					flag = false;
+					childCycle |= rc;
 					break;
 				}
 			}
 		}
 		path.Remove(itemId);
-		if (!flag)
+		hitCycle = childCycle;
+		if (!flag && !childCycle)
 		{
 			no.Add(itemId);
 		}
 		return flag;
 	}
 
-	private static bool RecipeNeeds(UserPreference pref, NormalizedRecipe r, int target, HashSet<int> path, HashSet<int> no)
+	private static bool RecipeNeeds(UserPreference pref, NormalizedRecipe r, int target, HashSet<int> path, HashSet<int> no, ref int budget, out bool hitCycle)
 	{
+		hitCycle = false;
 		for (int i = 0; i < r.resources.Length; i++)
 		{
-			if (r.resourceCounts[i] > 0 && MustNeed(pref, r.resources[i], target, path, no))
+			if (r.resourceCounts[i] > 0)
 			{
-				return true;
+				if (MustNeed(pref, r.resources[i], target, path, no, ref budget, out bool c))
+				{
+					return true;
+				}
+				hitCycle |= c;
 			}
 		}
 		return false;
@@ -357,7 +425,8 @@ public static class CalcFixes
 			for (int i = 0; i < value.resources.Length; i++)
 			{
 				int num = value.resources[i];
-				if (value.resourceCounts[i] > 0 && !IsRaw(userPreference, num) && MustNeed(userPreference, num, item.ID, new HashSet<int>(), new HashSet<int>()))
+				int mustNeedBudget = MustNeedBudget;
+				if (value.resourceCounts[i] > 0 && !IsRaw(userPreference, num) && MustNeed(userPreference, num, item.ID, new HashSet<int>(), new HashSet<int>(), ref mustNeedBudget, out _))
 				{
 					list.Add(num);
 					if (userPreference.itemConfigs.TryGetValue(num, out var value2) && value2.forceNotOre)
@@ -406,9 +475,16 @@ public static class CalcFixes
 
 	// X on a raw row. The original keeps the change even when the solve then hits a loop, so the window empties while its
 	// popup says the change will not take effect; here the click is undone in that case and the previous result comes back.
+	public static double ParseSpeed(string text)
+	{
+		if (string.IsNullOrWhiteSpace(text)) return 0.0;
+		if (!double.TryParse(text.Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double speed)) return 0.0;
+		return double.IsNaN(speed) || double.IsInfinity(speed) ? 0.0 : speed;
+	}
+
 	public static void RemoveFromRaw(UIItemNodeSimple ui)
 	{
-		double.TryParse(ui.parentCalcWindow.speedInputObj.GetComponent<InputField>().text, out double speed);
+		double speed = ParseSpeed(ui.parentCalcWindow.speedInputObj.GetComponent<InputField>().text);
 		bool made = MakeInstead(ui.parentCalcWindow.solution, ui.itemNode.itemId, speed, out List<int> loop);
 		ui.parentCalcWindow.RefreshAll();
 		if (!made && loop.Count > 1)
@@ -537,6 +613,11 @@ public static class CalcFixes
 				ui.assemblerCountText.text = text.Substring(1, text.Length - 2);
 			}
 			ui.assemblerCountText.color = UICalcWindow.TextWhiteColor;
+			if (uIButton != null && uIButton.tips.tipTitle == "Shared machines")
+			{
+				uIButton.tips.tipTitle = "";
+				uIButton.tips.tipText = "";
+			}
 			return;
 		}
 		if (!flag)
@@ -606,7 +687,10 @@ public static class CalcFixes
 			}
 			foreach (RecipeInfo byProductRecipe in value.byProductRecipes)
 			{
-				list.Add(byProductRecipe);
+				if (byProductRecipe != null && byProductRecipe != value.mainRecipe && byProductRecipe.count > 0.001 && byProductRecipe.GetOutputSpeedByItemId(value.itemId) > 0.001)
+				{
+					list.Add(byProductRecipe);
+				}
 			}
 			bool flag2 = value.speedFromOre > 0.001;
 			if (list.Count + (flag2 ? 1 : 0) < 2)
@@ -661,7 +745,7 @@ public static class CalcFixes
 		foreach (KeyValuePair<int, ItemData> item2 in CalcDB.itemDict)
 		{
 			List<NormalizedRecipe> recipes = item2.Value.recipes;
-			if (recipes.Count < 2 || (recipes[0].products.Length != 0 && recipes[0].products[0] == item2.Key))
+			if (recipes.Count < 2 || (recipes[0].products.Length != 0 && recipes[0].products[0] == item2.Key && !CalculatorPatch.Patches.IsAlternative(recipes[0])))
 			{
 				continue;
 			}

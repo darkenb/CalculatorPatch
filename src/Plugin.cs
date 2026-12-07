@@ -13,15 +13,15 @@ using DSPCalculator.Logic.LP;
 using DSPCalculator.UI;
 using HarmonyLib;
 
-[assembly: AssemblyVersion("1.0.3.0")]
-[assembly: AssemblyFileVersion("1.0.3.0")]
-[assembly: AssemblyInformationalVersion("1.0.3")]
+[assembly: AssemblyVersion("1.0.4.0")]
+[assembly: AssemblyFileVersion("1.0.4.0")]
+[assembly: AssemblyInformationalVersion("1.0.4")]
 
 namespace CalculatorPatch
 {
     // Fixes for DSPCalculator 1.0.0, applied to the original mod at runtime with Harmony. The calculator's own DLL is
     // not changed. A build of the calculator that already carries these fixes is left alone.
-    [BepInPlugin(Guid, "BUG_CalculatorPatch", "1.0.3")]
+    [BepInPlugin(Guid, "BUG_CalculatorPatch", "1.0.4")]
     [BepInDependency(Calculator)]
     [BepInDependency("crecheng.DSPModSave")]
     [BepInDependency(OreEnrichment, BepInDependency.DependencyFlags.SoftDependency)]
@@ -32,6 +32,7 @@ namespace CalculatorPatch
             Reclamation = "bug.dsp.trashstation";
         internal static ManualLogSource Log;
         internal static bool Active;
+        private Harmony harmony;
 
         void Awake()
         {
@@ -42,21 +43,33 @@ namespace CalculatorPatch
                 return;
             }
             string version = Chainloader.PluginInfos.TryGetValue(Calculator, out var info) ? info.Metadata.Version.ToString() : "?";
-            var harmony = new Harmony(Guid);
+            var h = new Harmony(Guid);
             try
             {
                 Patches.EnrichmentOverride = Chainloader.PluginInfos.ContainsKey(OreEnrichment);
                 Patches.ReclamationOverride = Chainloader.PluginInfos.ContainsKey(Reclamation);
-                harmony.PatchAll(typeof(Patches));
+                h.PatchAll(typeof(Patches));
+                harmony = h;
                 Active = true;
                 Log.LogInfo("DSPCalculator " + version + " patched");
             }
             catch (Exception e)
             {
                 // All or nothing: half of the fixes would leave the calculator inconsistent.
-                harmony.UnpatchSelf();
+                try { h.UnpatchSelf(); } catch (Exception undo) { Log.LogWarning("Rollback unpatch failed: " + undo.Message); }
                 Log.LogError("DSPCalculator " + version + " is not the version these fixes were written for (1.0.0); it is left as it is. " + e);
             }
+        }
+
+        void OnDestroy()
+        {
+            Active = false;
+            if (harmony != null)
+            {
+                try { harmony.UnpatchSelf(); } catch (Exception) { }
+                harmony = null;
+            }
+            CalcFixes.ClearAutoRawAll();
         }
 
         // Open calculator windows are kept in the save (under this mod's own entry).
@@ -72,7 +85,7 @@ namespace CalculatorPatch
 
         public void IntoOtherSave()
         {
-            if (Active) CalcFixes.ClearPendingWindows();
+            if (Active) CalcFixes.ClearPendingWindows(closeExisting: true);
         }
     }
 
@@ -80,12 +93,16 @@ namespace CalculatorPatch
     {
         // ---- CalcDB.TryInit: belts reset, every proliferator the game has, recipes the catalogue skipped ----
 
+        // DSPCalculator 1.0.0's CalcDB.TryInit() unconditionally rebuilds all dicts on every GameData.NewGame/Import
+        // (including after Menu Demo once LDBTool / BUG_OreEnrichment / BUG_Reclamation finish registering recipes),
+        // so BeforeInit and AfterInit must run on every TryInit() call rather than only the first.
         [HarmonyPrefix, HarmonyPatch(typeof(CalcDB), nameof(CalcDB.TryInit))]
         static void BeforeInit() => CalcDB.maxBeltItemSpeedPreSec = 0.0;
 
         [HarmonyPostfix, HarmonyPatch(typeof(CalcDB), nameof(CalcDB.TryInit))]
         static void AfterInit()
         {
+            if (!CalcDB.inited) return;
             var ids = NativeProliferatorItems();
             CalcDB.proliferatorItemIds = ids;
             CalcDB.proliferatorAbilitiesMap = new Dictionary<int, int>();
@@ -104,6 +121,8 @@ namespace CalculatorPatch
             foreach (var tech in LDB.techs.dataArray)
                 if (tech?.UnlockRecipes != null) unlocked.UnionWith(tech.UnlockRecipes);
             ArrangeOwnRecipes(Enrichment, ReclamationLoaded, unlocked, out int dropped, out int moved, out int raw);
+            CalcFixes.GBPreferMainOutputRecipes();
+            RecipeUpdates.WriteCatalog();
             if (Enrichment || ReclamationLoaded)
                 Plugin.Log.LogInfo("BUG mods: " + moved + " items list their alternative recipes after the normal ones, " + dropped
                     + " recipes that can never be unlocked left out, " + raw + " Dark Fog items kept as drops (raw)");

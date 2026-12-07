@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.4
+
+- `CalcDB.TryInit`: keep `BeforeInit`/`AfterInit` running on every `TryInit()` rebuild (with `if (!CalcDB.inited) return;` safety guard) so `BUG_OreEnrichment` and `BUG_Reclamation` recipes added after the menu-demo import are always included and ordered when a real save loads.
+- Run `GBPreferMainOutputRecipes()` and `WriteCatalog()` after `ArrangeOwnRecipes()`, so hidden `BUG_OreEnrichment` recipes are omitted from `DSPCalculator-recipes.csv` and alternative recipes do not mask normal primary-output recipes. Pre-index assemblers by recipe type in `CompleteCatalog()` (`O(I + R)` instead of `O(R × I)`).
+- `Balance.Optimize` & `Simplex`: compute external demand directly from `tree.targets`, scale Phase 1 feasibility tolerance by demand magnitude, and suppress `Loops.Step()` during optimization/writeback so `LimitException` cannot leave half-updated row counts.
+- `Loops`: add visited-set guard in `Closable` and include proliferator/machine output multipliers in `Gain(path, item)`.
+- `CalcFixes`:
+  - Fix `MustNeed` DFS cycle memoization so paths cut by an active cycle are not permanently cached as dead (with a step budget to prevent exponential stalls on dense cyclic graphs).
+  - Use `CultureInfo.InvariantCulture` (accepting `.` or `,`, rejecting `NaN`/`Infinity`) when parsing target speed in `RemoveFromRaw` (`tr-TR` locale `"12.5"` fix).
+  - Clear `autoRaw` on save switch / window restore and only toggle `consideredAsOre` for active auto-raw configs when saving.
+  - Close previous save's stale windows on `IntoOtherSave` and clamp restored window positions to the viewport.
+  - Clear stale `"Shared machines"` tooltip when a row stops sharing a recipe; skip zero-count/duplicate byproduct cards in Item sources.
+- Wrap rollback `UnpatchSelf()` in `try/catch` and add `OnDestroy()` cleanup.
+
 ## 1.0.3
 
 - Updated for DSPCalculator 1.0.0.

@@ -1,6 +1,6 @@
 {
     "name": "BUG_CalculatorPatch",
-    "version_number": "1.0.3",
+    "version_number": "1.0.4",
     "website_url": "https://github.com/darkenb/CalculatorPatch",
     "description": "Fixes for DSPCalculator 1.0.0, applied at runtime: GenesisBook machines, recipes and output maths (both solvers), directed-graph loops and surplus balancing, saved windows, BUG_OreEnrichment and BUG_Reclamation support. The calculator is not changed.",
     "dependencies": [

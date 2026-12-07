@@ -73,6 +73,28 @@ public static class RecipeUpdates
 
 	public static void CompleteCatalog()
 	{
+		var machinesByType = new Dictionary<int, List<AssemblerData>>();
+		foreach (ItemProto itemProto in LDB.items.dataArray)
+		{
+			if (itemProto == null) continue;
+			PrefabDesc prefabDesc = LDB.models.Select(itemProto.ModelIndex)?.prefabDesc;
+			if (prefabDesc == null || (!prefabDesc.isFractionator && !prefabDesc.isAssembler)) continue;
+			int machineType = (int)prefabDesc.assemblerRecipeType;
+			if (!CalcDB.assemblerDict.TryGetValue(itemProto.ID, out var value))
+			{
+				value = new AssemblerData(itemProto, prefabDesc);
+				CalcDB.assemblerDict[itemProto.ID] = value;
+			}
+			if (prefabDesc.isFractionator)
+			{
+				value.speed = CalcDB.maxBeltItemSpeedPreSec * CalcDB.maxStackSize;
+			}
+			if (!machinesByType.TryGetValue(machineType, out var mlist))
+			{
+				machinesByType[machineType] = mlist = new List<AssemblerData>();
+			}
+			mlist.Add(value);
+		}
 		RecipeProto[] dataArray = LDB.recipes.dataArray;
 		foreach (RecipeProto recipeProto in dataArray)
 		{
@@ -83,38 +105,22 @@ public static class RecipeUpdates
 			NormalizedRecipe normalizedRecipe = new NormalizedRecipe(recipeProto);
 			CalcDB.recipeDict[recipeProto.ID] = normalizedRecipe;
 			int type = (int)recipeProto.Type;
-			if (!CalcDB.assemblerListByType.ContainsKey(type))
+			if (!CalcDB.assemblerListByType.TryGetValue(type, out var targetList))
 			{
-				CalcDB.assemblerListByType[type] = new List<AssemblerData>();
+				CalcDB.assemblerListByType[type] = targetList = new List<AssemblerData>();
 			}
-			ItemProto[] dataArray2 = LDB.items.dataArray;
-			foreach (ItemProto itemProto in dataArray2)
+			if (machinesByType.TryGetValue(type, out var found))
 			{
-				if (itemProto == null)
-				{
-					continue;
-				}
-				PrefabDesc prefabDesc = LDB.models.Select(itemProto.ModelIndex)?.prefabDesc;
-				if (prefabDesc != null && (prefabDesc.isFractionator || prefabDesc.isAssembler) && (int)prefabDesc.assemblerRecipeType == type)
-				{
-					if (!CalcDB.assemblerDict.TryGetValue(itemProto.ID, out var value))
-					{
-						value = new AssemblerData(itemProto, prefabDesc);
-						CalcDB.assemblerDict[itemProto.ID] = value;
-					}
-					if (prefabDesc.isFractionator)
-					{
-						value.speed = CalcDB.maxBeltItemSpeedPreSec * CalcDB.maxStackSize;
-					}
-					CalcDB.assemblerListByType[type].Add(value);
-				}
+				foreach (AssemblerData machine in found)
+					if (!targetList.Contains(machine)) targetList.Add(machine);
 			}
 			if (ContextDependent(recipeProto))
 			{
 				int[] products = normalizedRecipe.products;
 				foreach (int key in products)
 				{
-					CalcDB.itemDict[key].defaultAsOre = true;
+					if (CalcDB.itemDict.TryGetValue(key, out var itemData))
+						itemData.defaultAsOre = true;
 				}
 			}
 		}
@@ -130,8 +136,6 @@ public static class RecipeUpdates
 			}
 		}
 		CalcFixes.AddGBFilterMachines();
-		CalcFixes.GBPreferMainOutputRecipes();
-		WriteCatalog();
 	}
 
 	public static bool ValidateSelection(SolutionTree tree)
@@ -212,7 +216,7 @@ public static class RecipeUpdates
 		return text;
 	}
 
-	private static void WriteCatalog()
+	internal static void WriteCatalog()
 	{
 		try
 		{

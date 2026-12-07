@@ -20,16 +20,22 @@ public static class Loops
 	public const double MaxGain = 0.95;
 
 	[ThreadStatic] private static int steps;
+	[ThreadStatic] private static int suppressDepth;
 
 	public static int Closed;
 
 	public static void Reset()
 	{
 		steps = 0;
+		suppressDepth = 0;
 	}
+
+	internal static void BeginSuppress() => suppressDepth++;
+	internal static void EndSuppress() { if (suppressDepth > 0) suppressDepth--; }
 
 	public static void Step()
 	{
+		if (suppressDepth > 0) return;
 		if (++steps > StepLimit)
 		{
 			throw new LimitException();
@@ -64,10 +70,11 @@ public static class Loops
 			return false;
 		}
 		var path = new List<ItemNode>();
+		var seen = new HashSet<ItemNode>();
 		ItemNode x = node.parents[0];
 		while (true)
 		{
-			if (x.mainRecipe == null)
+			if (x == null || x.mainRecipe == null || !seen.Add(x))
 			{
 				return false;
 			}
@@ -98,13 +105,23 @@ public static class Loops
 		int child = item;
 		foreach (ItemNode n in path)
 		{
-			NormalizedRecipe r = n.mainRecipe.recipeNorm;
-			double made = Count(r.products, r.productCounts, n.itemId);
+			double made = 0.0, need = 0.0;
+			if (n.mainRecipe.userPreference != null)
+			{
+				made = CalcFixes.GetOutputSpeedByChangedCount(n.mainRecipe, n.itemId, 1.0);
+				need = n.mainRecipe.GetInputSpeedByChangedCount(child, 1.0);
+			}
+			if (made <= 0.0)
+			{
+				NormalizedRecipe r = n.mainRecipe.recipeNorm;
+				made = Count(r.products, r.productCounts, n.itemId);
+				need = Count(r.resources, r.resourceCounts, child);
+			}
 			if (made <= 0.0)
 			{
 				return double.MaxValue;
 			}
-			gain *= Count(r.resources, r.resourceCounts, child) / made;
+			gain *= need / made;
 			child = n.itemId;
 		}
 		return gain;
